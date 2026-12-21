@@ -1,6 +1,6 @@
 import { bufferTokens } from './compaction.ts';
 import type { CompactionRule } from './compaction.ts';
-import { contextLimit } from './limits.ts';
+import { modelWindow } from './limits.ts';
 
 export type Source = 'opencode' | 'claude-code';
 
@@ -24,6 +24,7 @@ export type SessionUsage = {
   model: string | null;
   /** Window size from the source's model catalog, when it has one. */
   catalogLimit: number | null;
+  catalogInput?: number;
   turns: Turn[];
   firstUserMessageChars: number;
   toolCalls: ToolCall[];
@@ -93,7 +94,7 @@ export const estimateTokens = (chars: number) => Math.ceil(chars / CHARS_PER_TOK
 
 type Entry = { label: string; translate?: true; chars: number; calls?: number };
 
-export function buildReport(usage: SessionUsage, promptParts: PromptPart[], subagents: Subagent[], requestedModel: string | null): ContextReport {
+export function buildReport(usage: SessionUsage, promptParts: PromptPart[], subagents: Subagent[], requestedModel: string | null, hostLimit?: number): ContextReport {
   const [first] = usage.turns;
   const last = usage.turns.at(-1);
   if (!first || !last) {
@@ -101,7 +102,7 @@ export function buildReport(usage: SessionUsage, promptParts: PromptPart[], suba
   }
 
   const model = usage.model ?? requestedModel;
-  const limit = contextLimit(model, usage.catalogLimit);
+  const { limit, input } = modelWindow(model, usage, usage.source === 'opencode' ? hostLimit : undefined);
   const total = last.context;
   const used = usedNames(usage.toolCalls);
   // The first call carries the whole system prompt and the first message, nothing else.
@@ -145,8 +146,8 @@ export function buildReport(usage: SessionUsage, promptParts: PromptPart[], suba
     .sort((a, b) => b.tokens - a.tokens)
     .slice(0, TOP_CONTRIBUTORS);
 
-  const buffer = bufferTokens(usage.compaction, limit);
-  const threshold = limit - buffer;
+  const buffer = bufferTokens(usage.compaction, input);
+  const threshold = input - buffer;
   const growth = averageGrowth(usage.turns);
 
   return {

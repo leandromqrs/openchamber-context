@@ -2,7 +2,7 @@ import type { CategoryId, NotFoundReason } from '../service/breakdown.ts';
 
 /** Every word the page shows, in one language. Functions take what the sentence needs. */
 export type Messages = {
-  category: Record<CategoryId, string> & { systemOnly: string; reserve: string };
+  category: Record<CategoryId, string> & { systemOnly: string; reserve: string; outputOnly: string };
   /** Items the service names by a key: message kinds and the environment blocks. */
   item: Record<string, string>;
   group: { prompt: string; conversation: string };
@@ -61,6 +61,7 @@ const fr: Messages = {
     messages: 'Messages',
     free: 'Libre',
     reserve: 'Réserve de compaction',
+    outputOnly: 'Sortie uniquement',
   },
   item: {
     user: 'Tes messages',
@@ -142,6 +143,7 @@ const en: Messages = {
     messages: 'Messages',
     free: 'Free',
     reserve: 'Compaction reserve',
+    outputOnly: 'Output only',
   },
   item: {
     user: 'Your messages',

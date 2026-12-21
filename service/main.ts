@@ -10,7 +10,7 @@ import { readSubagents } from './subagents.ts';
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
 const CONTEXT_PATH = '/context';
 
-type ContextRequest = { sessionId?: unknown; model?: unknown };
+type ContextRequest = { sessionId?: unknown; model?: unknown; contextLimit?: unknown };
 
 const notFound = (reason: NotFoundReason): ContextReport => ({ status: 'not-found', reason });
 
@@ -44,7 +44,7 @@ async function readContext(body: string): Promise<ContextReport> {
     return notFound('no-data');
   }
   const [parts, subagents] = await Promise.all([readPromptParts(sessionId), readSubagents(sessionId, (id) => readUsage(id).catch(() => null))]);
-  return buildReport(usage, parts, subagents, model);
+  return buildReport(usage, parts, subagents, model, typeof request.contextLimit === 'number' ? request.contextLimit : undefined);
 }
 
 /**

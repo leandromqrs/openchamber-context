@@ -66,9 +66,10 @@ export function renderReport(root: HTMLElement, report: Report, state: ViewState
   const tone = percent >= ERROR_PERCENT ? 'error' : percent >= WARNING_PERCENT ? 'warning' : '';
   const shown = report.categories.filter((category) => category.tokens > 0 && category.id !== 'free');
   const { compaction } = report;
-  // Like /context: the room kept for compaction is not free to use.
-  const reserve = Math.min(compaction.buffer, Math.max(0, report.limit - report.total));
-  const freeTokens = Math.max(0, report.limit - report.total - reserve);
+  const inputLimit = compaction.threshold + compaction.buffer;
+  const freeTokens = Math.max(0, compaction.threshold - report.total);
+  const reserve = Math.min(compaction.buffer, Math.max(0, inputLimit - report.total));
+  const outputOnly = Math.max(0, report.limit - Math.max(inputLimit, report.total));
 
   root.append(drawHeader(report, percent, tone, shown));
 
@@ -84,6 +85,11 @@ export function renderReport(root: HTMLElement, report: Report, state: ViewState
     const row = el('div', 'cx-row cx-row-free');
     row.append(el('span', 'cx-chevron'), swatch('reserve'), labelOf(m.category.reserve), ...numbers(reserve, report.limit));
     if (report.compactionEstimated) row.title = m.compaction.reserveEstimated;
+    legend.append(row);
+  }
+  if (outputOnly > 0) {
+    const row = el('div', 'cx-row cx-row-free');
+    row.append(el('span', 'cx-chevron'), swatch('outputOnly'), labelOf(m.category.outputOnly), ...numbers(outputOnly, report.limit));
     legend.append(row);
   }
   root.append(legend);
@@ -134,6 +140,13 @@ function drawHeader(report: Report, percent: number, tone: string, shown: Catego
   const share = (value: number) => `${Math.min(100, (value / report.limit) * 100)}%`;
   const reserve = el('span', 'cx-meter-reserve');
   reserve.style.left = share(compaction.threshold);
+  const inputLimit = compaction.threshold + compaction.buffer;
+  if (inputLimit < report.limit) {
+    reserve.style.right = share(report.limit - inputLimit);
+    const output = el('span', 'cx-meter-output');
+    output.style.left = share(inputLimit);
+    meter.append(output);
+  }
   const blocks = el('div', 'cx-meter-blocks');
   for (const category of shown) {
     const block = swatch(category.id);
@@ -148,7 +161,8 @@ function drawHeader(report: Report, percent: number, tone: string, shown: Catego
   meter.append(reserve, blocks, tick);
   header.append(meter);
 
-  const threshold = `${m.compaction.at(formatTokens(compaction.threshold))}${report.compactionEstimated ? ` ${m.compaction.estimated}` : ''}`;
+  const trigger = `${formatTokens(compaction.threshold)} (${formatPercent((compaction.threshold / report.limit) * 100)})`;
+  const threshold = `${m.compaction.at(trigger)}${report.compactionEstimated ? ` ${m.compaction.estimated}` : ''}`;
   const scale = el('div', 'cx-meter-scale');
   scale.append(el('span', 'cx-meter-threshold', threshold));
   header.append(scale);
@@ -378,10 +392,10 @@ function fact(label: string, value: string): HTMLElement {
   return node;
 }
 
-function swatch(id: CategoryId | 'reserve'): HTMLElement {
+function swatch(id: CategoryId | 'reserve' | 'outputOnly'): HTMLElement {
   const node = el('span', 'cx-swatch');
   node.dataset.id = id;
-  if (id !== 'free' && id !== 'reserve') node.style.background = CATEGORY_COLORS[id];
+  if (id !== 'free' && id !== 'reserve' && id !== 'outputOnly') node.style.background = CATEGORY_COLORS[id];
   return node;
 }
 
@@ -452,6 +466,8 @@ export const STYLES = `
   .cx-block { flex: none; height: 100%; transition: opacity 120ms; }
   .cx-meter-blocks.cx-focus .cx-block:not(.cx-lit) { opacity: 0.25; }
   .cx-meter-reserve { position: absolute; top: 0; bottom: 0; right: 0; border-radius: 0 3px 3px 0; background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--oc-muted) 40%, transparent) 0 1px, transparent 1px 3px); }
+  .cx-meter-output { position: absolute; inset: 0 0 0 auto; border-radius: 0 3px 3px 0; }
+  .cx-meter-output, .cx-swatch[data-id="outputOnly"] { background: color-mix(in srgb, var(--oc-muted) 32%, transparent); }
   .cx-meter-tick { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--oc-fg); opacity: 0.55; }
   .cx-meter-scale { display: flex; justify-content: flex-end; color: var(--oc-muted); font-size: 0.68rem; font-variant-numeric: tabular-nums; }
   .cx-meter-threshold { text-align: right; }

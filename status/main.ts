@@ -16,6 +16,7 @@ let shownSessionId: string | null = null;
 let shownLocale: string | undefined;
 let m: Messages = setLocale(undefined);
 const state: ViewState = { open: new Set(), sections: new Map() };
+type ContextSession = SessionSnapshot & { context?: { limit?: number | null } | null };
 
 function boot() {
   const style = document.createElement('style');
@@ -41,7 +42,8 @@ function boot() {
       shownSessionKey = null;
     }
     // A turn ends when `busy` goes back to false: that is when the numbers move.
-    const sessionKey = context.session ? `${context.session.id}|${context.session.busy}` : '';
+    const session: ContextSession | null = context.session;
+    const sessionKey = session ? `${session.id}|${session.busy}|${session.model}|${session.context?.limit}` : '';
     if (sessionKey === shownSessionKey) return;
     const sessionId = context.session?.id ?? null;
     const sessionChanged = sessionId !== shownSessionId;
@@ -56,7 +58,7 @@ function boot() {
   });
 }
 
-async function load(session: SessionSnapshot, sessionChanged: boolean) {
+async function load(session: ContextSession, sessionChanged: boolean) {
   const request = ++loadRequest;
   // A new session starts on a spinner; the same session keeps its numbers until the new ones arrive.
   if (sessionChanged || !root.hasChildNodes()) {
@@ -68,7 +70,7 @@ async function load(session: SessionSnapshot, sessionChanged: boolean) {
     const result = await host.serviceRequest({
       method: 'POST',
       path: '/context',
-      body: JSON.stringify({ sessionId: session.id, model: session.model }),
+      body: JSON.stringify({ sessionId: session.id, model: session.model, contextLimit: session.context?.limit }),
     });
     report = JSON.parse(result.body) as ContextReport;
   } catch {

@@ -11,7 +11,7 @@ const MODELS_CATALOG_PATH = join(homedir(), '.cache/opencode/models.json');
 
 type Database = import('node:sqlite').DatabaseSync;
 type MessageTokens = { input?: number; output?: number; cache?: { read?: number; write?: number } };
-type ModelsCatalog = Record<string, { models?: Record<string, { limit?: { context?: number } }> }>;
+type ModelsCatalog = Record<string, { models?: Record<string, { limit?: { context?: number; input?: number } }> }>;
 type Content = { type?: string; text?: string; name?: string; state?: { input?: Record<string, unknown>; content?: Content[]; output?: string } };
 type MessageData = {
   time?: { created?: number; completed?: number };
@@ -105,7 +105,7 @@ function readCurrent(db: Database, sessionId: string): SessionUsage | null {
   return {
     source: 'opencode',
     model: modelID ? `${providerID}/${modelID}` : null,
-    catalogLimit: catalogLimit(db, providerID, modelID),
+    ...catalogLimits(db, providerID, modelID),
     turns,
     firstUserMessageChars: firstUserMessageChars ?? 0,
     toolCalls,
@@ -182,7 +182,7 @@ function readLegacy(db: Database, sessionId: string): SessionUsage | null {
   return {
     source: 'opencode',
     model: last?.modelID ? `${last.providerID}/${last.modelID}` : null,
-    catalogLimit: last ? catalogLimit(db, last.providerID, last.modelID) : null,
+    ...catalogLimits(db, last?.providerID, last?.modelID),
     turns,
     firstUserMessageChars,
     toolCalls,
@@ -221,14 +221,14 @@ function toTurn(tokens: MessageTokens): Turn {
 // The service stops after ten quiet minutes, so a catalog read once stays fresh enough.
 let catalog: ModelsCatalog | null = null;
 
-/** The window OpenCode's models.dev cache, or the Claude provider's own catalog, gives for this model. */
-function catalogLimit(db: Database, providerID: string | null, modelID: string | null): number | null {
-  if (!providerID || !modelID) return null;
-  if (providerID === CLAUDE_AGENT_PROVIDER) return claudeAgentWindow(db, modelID);
+function catalogLimits(db: Database, providerID?: string | null, modelID?: string | null) {
+  if (!providerID || !modelID) return { catalogLimit: null };
+  if (providerID === CLAUDE_AGENT_PROVIDER) return { catalogLimit: claudeAgentWindow(db, modelID) };
   try {
     catalog ??= JSON.parse(readFileSync(MODELS_CATALOG_PATH, 'utf8')) as ModelsCatalog;
   } catch {
-    return null;
+    return { catalogLimit: null };
   }
-  return catalog[providerID]?.models?.[modelID]?.limit?.context ?? null;
+  const limit = catalog[providerID]?.models?.[modelID]?.limit;
+  return { catalogLimit: limit?.context ?? null, catalogInput: limit?.input };
 }

@@ -1,6 +1,3 @@
-import { createRequire } from "node:module";
-var __require = /* @__PURE__ */ createRequire(import.meta.url);
-
 // service/main.ts
 import http from "node:http";
 
@@ -59,9 +56,8 @@ var KNOWN_LIMITS = {
   "claude-opus-4-8": ONE_MILLION,
   "claude-opus-4-7": ONE_MILLION
 };
-function contextLimit(model, catalogLimit) {
-  if (catalogLimit && catalogLimit > 0)
-    return catalogLimit;
+var ASTRA_MODELS = new Set(["openai/gpt-6-astra", "openai/gpt-6.2-astra", "openai/gpt-6.3-astra"]);
+function fallbackLimit(model) {
   if (!model)
     return DEFAULT_LIMIT;
   const id = model.toLowerCase();
@@ -69,6 +65,15 @@ function contextLimit(model, catalogLimit) {
     return ONE_MILLION;
   const bareId = id.slice(id.lastIndexOf("/") + 1);
   return KNOWN_LIMITS[bareId] ?? DEFAULT_LIMIT;
+}
+var positive = (n) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : undefined;
+function modelWindow(model, catalog, hostLimit) {
+  const astra = model !== null && ASTRA_MODELS.has(model.replace(/-fast$/, ""));
+  const context = positive(catalog.catalogLimit);
+  const limit = positive(hostLimit) ?? context ?? (astra ? 400000 : positive(catalog.catalogInput) ?? fallbackLimit(model));
+  const input = !context || context === limit ? positive(catalog.catalogInput) : undefined;
+  const fallback = astra && limit === 400000 ? 272000 : limit;
+  return { limit, input: Math.min(limit, input ?? fallback) };
 }
 
 // service/breakdown.ts
@@ -81,14 +86,14 @@ var MESSAGE_KINDS = ["user", "notices", "text", "reasoning", "toolCalls"];
 var PART_ORDER = ["agent", "instructions", "skills", "mcp", "codemode", "openchamber", "environment", "other"];
 var USABLE_PARTS = ["skills", "mcp", "codemode"];
 var estimateTokens = (chars) => Math.ceil(chars / CHARS_PER_TOKEN);
-function buildReport(usage, promptParts, subagents, requestedModel) {
+function buildReport(usage, promptParts, subagents, requestedModel, hostLimit) {
   const [first] = usage.turns;
   const last = usage.turns.at(-1);
   if (!first || !last) {
     return { status: "no-turn", source: usage.source };
   }
   const model = usage.model ?? requestedModel;
-  const limit = contextLimit(model, usage.catalogLimit);
+  const { limit, input } = modelWindow(model, usage, usage.source === "opencode" ? hostLimit : undefined);
   const total = last.context;
   const used = usedNames(usage.toolCalls);
   const systemUsed = clamp(first.context - estimateTokens(usage.firstUserMessageChars), total);
@@ -122,8 +127,8 @@ function buildReport(usage, promptParts, subagents, requestedModel) {
     ...usage.toolCalls.map((call) => ({ label: call.tool, detail: describe(call.input), category: "tools", tokens: estimateTokens(call.outputChars) })),
     ...parts.flatMap((part) => (part.items ?? []).map((item) => ({ label: item.label, ...item.translate ? { translate: item.translate } : {}, detail: "", category: part.id, tokens: item.tokens })))
   ].sort((a, b) => b.tokens - a.tokens).slice(0, TOP_CONTRIBUTORS);
-  const buffer = bufferTokens(usage.compaction, limit);
-  const threshold = limit - buffer;
+  const buffer = bufferTokens(usage.compaction, input);
+  const threshold = input - buffer;
   const growth = averageGrowth(usage.turns);
   return {
     status: "ok",
@@ -311,7 +316,7 @@ function readCurrent(db, sessionId) {
   return {
     source: "opencode",
     model: modelID ? `${providerID}/${modelID}` : null,
-    catalogLimit: catalogLimit(db, providerID, modelID),
+    ...catalogLimits(db, providerID, modelID),
     turns,
     firstUserMessageChars: firstUserMessageChars ?? 0,
     toolCalls,
@@ -369,7 +374,7 @@ function readLegacy(db, sessionId) {
   return {
     source: "opencode",
     model: last?.modelID ? `${last.providerID}/${last.modelID}` : null,
-    catalogLimit: last ? catalogLimit(db, last.providerID, last.modelID) : null,
+    ...catalogLimits(db, last?.providerID, last?.modelID),
     turns,
     firstUserMessageChars,
     toolCalls,
@@ -401,17 +406,18 @@ function toTurn(tokens) {
   };
 }
 var catalog = null;
-function catalogLimit(db, providerID, modelID) {
+function catalogLimits(db, providerID, modelID) {
   if (!providerID || !modelID)
-    return null;
+    return { catalogLimit: null };
   if (providerID === CLAUDE_AGENT_PROVIDER)
-    return claudeAgentWindow(db, modelID);
+    return { catalogLimit: claudeAgentWindow(db, modelID) };
   try {
     catalog ??= JSON.parse(readFileSync2(MODELS_CATALOG_PATH, "utf8"));
   } catch {
-    return null;
+    return { catalogLimit: null };
   }
-  return catalog[providerID]?.models?.[modelID]?.limit?.context ?? null;
+  const limit = catalog[providerID]?.models?.[modelID]?.limit;
+  return { catalogLimit: limit?.context ?? null, catalogInput: limit?.input };
 }
 
 // service/claude-code.ts
@@ -500,7 +506,7 @@ function readTranscript(sessionId, db) {
   return {
     source: "claude-code",
     model: fullModel,
-    catalogLimit: catalogLimit2(fullModel) ?? (fullModel && db ? claudeAgentWindow(db, fullModel) : null),
+    catalogLimit: catalogLimit(fullModel) ?? (fullModel && db ? claudeAgentWindow(db, fullModel) : null),
     turns: [...turnsByMessage.values()].filter((turn) => turn.context > 0),
     firstUserMessageChars: firstUserMessageChars ?? 0,
     toolCalls,
@@ -557,9 +563,9 @@ function contentChars(content) {
     return 0;
   if (typeof content === "string")
     return content.length;
-  return content.reduce((sum2, block) => sum2 + (block.text?.length ?? 0) + contentChars(block.content), 0);
+  return content.reduce((sum, block) => sum + (block.text?.length ?? 0) + contentChars(block.content), 0);
 }
-function catalogLimit2(model) {
+function catalogLimit(model) {
   if (!model)
     return null;
   try {
@@ -668,9 +674,9 @@ function stringChars(value) {
   if (typeof value === "string")
     return value.length;
   if (Array.isArray(value))
-    return value.reduce((sum2, item) => sum2 + stringChars(item), 0);
+    return value.reduce((sum, item) => sum + stringChars(item), 0);
   if (value && typeof value === "object")
-    return Object.values(value).reduce((sum2, item) => sum2 + stringChars(item), 0);
+    return Object.values(value).reduce((sum, item) => sum + stringChars(item), 0);
   return 0;
 }
 function agentPromptChars(agent, directory) {
@@ -762,7 +768,7 @@ async function readContext(body) {
     return notFound("no-data");
   }
   const [parts, subagents] = await Promise.all([readPromptParts(sessionId), readSubagents(sessionId, (id) => readUsage(id).catch(() => null))]);
-  return buildReport(usage, parts, subagents, model);
+  return buildReport(usage, parts, subagents, model, typeof request.contextLimit === "number" ? request.contextLimit : undefined);
 }
 async function readUsage(sessionId) {
   let claudeCode;
